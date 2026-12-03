@@ -1,4 +1,5 @@
 #include "PulseAudioPlaybackRecorder.h"
+#include "WallpaperEngine/Audio/Drivers/PulseAudioContext.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include <cmath>
 #include <cstring>
@@ -107,11 +108,19 @@ void pa_server_info_cb (pa_context* ctx, const pa_server_info* info, void* userd
     spec.rate = 44100;
     spec.channels = 1;
 
+    // unref alone leaves the old stream connected on the server, so every sink change would add another one
     if (recorder->captureStream) {
+	pa_stream_disconnect (recorder->captureStream);
 	pa_stream_unref (recorder->captureStream);
+	recorder->captureStream = nullptr;
     }
 
     recorder->captureStream = pa_stream_new (ctx, "output monitor", &spec, nullptr);
+
+    if (recorder->captureStream == nullptr) {
+	sLog.error ("Cannot create stream for capture. Audio processing is disabled");
+	return;
+    }
 
     pa_stream_set_state_callback (recorder->captureStream, &pa_stream_notify_cb, userdata);
     pa_stream_set_read_callback (recorder->captureStream, &pa_stream_read_cb, userdata);
@@ -186,19 +195,20 @@ PulseAudioPlaybackRecorder::PulseAudioPlaybackRecorder () :
 
     pa_context_set_state_callback (this->m_context, &pa_context_notify_cb, &this->m_captureData);
 
-    if (pa_context_connect (this->m_context, nullptr, PA_CONTEXT_NOFLAGS, nullptr) < 0) {
+    if (pa_context_connect (this->m_context, nullptr, PA_CONTEXT_NOFLAGS, nullptr) < 0
+	|| !waitForPulseAudioContext (this->m_mainloop, this->m_context)) {
 	sLog.error ("PulseAudio connection failed! Audio processing is disabled");
-	return;
-    }
 
-    // wait until the context is ready
-    while (pa_context_get_state (this->m_context) != PA_CONTEXT_READY) {
-	pa_mainloop_iterate (this->m_mainloop, 1, nullptr);
+	pa_context_set_state_callback (this->m_context, nullptr, nullptr);
+	pa_context_disconnect (this->m_context);
+	pa_context_unref (this->m_context);
+	this->m_context = nullptr;
     }
 }
 
 PulseAudioPlaybackRecorder::~PulseAudioPlaybackRecorder () {
     if (m_captureData.captureStream) {
+	pa_stream_disconnect (m_captureData.captureStream);
 	pa_stream_unref (m_captureData.captureStream);
     }
 
@@ -206,13 +216,18 @@ PulseAudioPlaybackRecorder::~PulseAudioPlaybackRecorder () {
     delete[] this->m_captureData.audioBuffer;
     free (this->m_captureData.kisscfg);
 
-    pa_context_disconnect (this->m_context);
-    pa_context_unref (this->m_context);
+    if (this->m_context) {
+	pa_context_disconnect (this->m_context);
+	pa_context_unref (this->m_context);
+    }
+
     pa_mainloop_free (this->m_mainloop);
 }
 
 void PulseAudioPlaybackRecorder::update () {
-    pa_mainloop_iterate (this->m_mainloop, 0, nullptr);
+    if (this->m_context) {
+	pa_mainloop_iterate (this->m_mainloop, 0, nullptr);
+    }
 
     // interpolate current values to the destination
     for (int i = 0; i < 64; i++) {

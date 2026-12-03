@@ -1,6 +1,9 @@
 #include "PulseAudioPlayingDetector.h"
+#include "WallpaperEngine/Audio/Drivers/PulseAudioContext.h"
 #include "WallpaperEngine/Logging/Log.h"
 
+#include <chrono>
+#include <thread>
 #include <unistd.h>
 
 namespace WallpaperEngine::Audio::Drivers::Detectors {
@@ -28,9 +31,9 @@ void defaultSinkInfoCallback (pa_context* context, const pa_server_info* info, v
 	return;
     }
 
-    pa_operation* op = pa_context_get_sink_input_info_list (context, sinkInputInfoCallback, userdata);
-
-    pa_operation_unref (op);
+    if (pa_operation* op = pa_context_get_sink_input_info_list (context, sinkInputInfoCallback, userdata)) {
+	pa_operation_unref (op);
+    }
 }
 
 PulseAudioPlayingDetector::PulseAudioPlayingDetector (
@@ -41,11 +44,13 @@ PulseAudioPlayingDetector::PulseAudioPlayingDetector (
     this->m_mainloopApi = pa_mainloop_get_api (this->m_mainloop);
     this->m_context = pa_context_new (this->m_mainloopApi, "wallpaperengine");
 
-    pa_context_connect (this->m_context, nullptr, PA_CONTEXT_NOFLAGS, nullptr);
+    if (pa_context_connect (this->m_context, nullptr, PA_CONTEXT_NOFLAGS, nullptr) < 0
+	|| !waitForPulseAudioContext (this->m_mainloop, this->m_context)) {
+	sLog.error ("PulseAudio connection failed. Audio playback detection is disabled");
 
-    // lock until pulseaudio allows connection
-    while (pa_context_get_state (this->m_context) != PA_CONTEXT_READY) {
-	pa_mainloop_iterate (this->m_mainloop, 1, nullptr);
+	pa_context_disconnect (this->m_context);
+	pa_context_unref (this->m_context);
+	this->m_context = nullptr;
     }
 }
 
@@ -71,12 +76,32 @@ void PulseAudioPlayingDetector::update () {
     // reset playing state
     this->setIsPlaying (false);
 
+    // no server to ask, or it went away since
+    if (this->m_context == nullptr || pa_context_get_state (this->m_context) != PA_CONTEXT_READY) {
+	return;
+    }
+
     // start discovery of sinks
     pa_operation* op = pa_context_get_server_info (this->m_context, defaultSinkInfoCallback, this);
 
-    // wait until all the operations are done
-    while (pa_operation_get_state (op) == PA_OPERATION_RUNNING) {
-	pa_mainloop_iterate (this->m_mainloop, 1, nullptr);
+    if (op == nullptr) {
+	return;
+    }
+
+    // wait until all the operations are done, but never stall the render loop on an unresponsive server
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (250);
+
+    while (pa_operation_get_state (op) == PA_OPERATION_RUNNING && std::chrono::steady_clock::now () < deadline) {
+	if (pa_mainloop_iterate (this->m_mainloop, 0, nullptr) < 0) {
+	    break;
+	}
+	if (pa_operation_get_state (op) == PA_OPERATION_RUNNING) {
+	    std::this_thread::sleep_for (std::chrono::milliseconds (1));
+	}
+    }
+
+    if (pa_operation_get_state (op) == PA_OPERATION_RUNNING) {
+	pa_operation_cancel (op);
     }
 
     pa_operation_unref (op);
