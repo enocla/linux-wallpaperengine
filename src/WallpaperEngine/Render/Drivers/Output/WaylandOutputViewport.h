@@ -52,6 +52,9 @@ namespace Output {
 	WallpaperEngine::Input::MouseClickStatus rightClick = WallpaperEngine::Input::MouseClickStatus::Released;
 	wl_cursor* pointer = nullptr;
 	wl_surface* cursorSurface = nullptr;
+	wl_cursor_theme* cursorTheme = nullptr;
+	/** Set for outputs that appeared after startup, until their layer surface is set up */
+	bool pendingSetup = false;
 	bool callbackInitialized = false;
 	bool hasXdgLogicalPosition = false;
 	zxdg_output_v1* xdgOutput = nullptr;

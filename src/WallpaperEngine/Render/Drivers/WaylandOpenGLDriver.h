@@ -74,6 +74,8 @@ public:
     [[nodiscard]] void* getProcAddress (const char* name) const override;
 
     void onLayerClose (Output::WaylandOutputViewport*);
+    void onOutputAdded (uint32_t waylandName, wl_registry* registry);
+    void onOutputRemoved (uint32_t waylandName);
     Output::WaylandOutputViewport* surfaceToViewport (const wl_surface*) const;
 
     Output::WaylandOutputViewport* viewportInFocus = nullptr;
@@ -92,9 +94,14 @@ private:
     /** The Wayland context in use */
     WaylandContext m_waylandContext = {};
     mutable bool m_requestedExit;
+    /** Whether the initial output setup is done; outputs announced after this are hotplugged */
+    bool m_outputsReady = false;
 
     void initWaylandRegistry ();
     void setupOutputLayerSurfaces ();
+    void setupHotpluggedOutputs ();
+    void destroyLayerSurface (Output::WaylandOutputViewport* viewport);
+    [[nodiscard]] bool shouldSetupScreen (const std::string& name) const;
     void initEGL ();
     void initGLEW ();
     void finishEGL () const;
